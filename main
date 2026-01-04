@@ -1,0 +1,199 @@
+import spacy
+nlp = spacy.load("en_core_web_sm")
+
+
+def ensure(sentence):
+    doc = nlp(sentence.strip())
+    sent = list(doc.sents)[0]
+    return doc, sent
+
+def root(sent):
+    return next((t for t in sent if t.dep_ == "ROOT"), None)
+
+def finalize(text, q=False):
+    text = text.strip()
+    if not text:
+        return text
+    text = text[0].upper() + text[1:]
+    return text + ("?" if q else ".")
+
+#RULE 1: WH-QUESTIONS
+
+def detect_wh_question(sentence):
+    if not sentence.strip().endswith("?"):
+        return None
+    doc, sent = ensure(sentence)
+    wh = next((t for t in sent if t.tag_ in ("WP","WDT","WRB","WP$")), None)
+    aux = next((t for t in sent if t.dep_ == "aux"), None)
+    subj = next((t for t in sent if t.dep_ == "nsubj"), None)
+    verb = root(sent)
+    if wh and aux and subj and verb:
+        return {"wh": wh, "aux": aux, "subj": subj, "verb": verb}
+    return None
+
+def convert_wh_question(sentence, r):
+    doc, sent = ensure(sentence)
+    comps = [t.text for t in sent if t.dep_ in ("dobj","obj","attr","prep","pobj")]
+    predicate = " ".join([r["verb"].text] + comps)
+    return finalize(f"{predicate} {r['wh'].text}, {r['subj'].text} {r['aux'].text}", q=True)
+
+# RULE 2: YES/NO QUESTION
+
+def detect_yesno_question(sentence):
+    if not sentence.strip().endswith("?"):
+        return None
+    doc, sent = ensure(sentence)
+    aux = next((t for t in sent if t.dep_ == "aux"), None)
+    subj = next((t for t in sent if t.dep_ == "nsubj"), None)
+    verb = root(sent)
+    if aux and subj and verb:
+        return {"aux": aux, "subj": subj, "verb": verb}
+    return None
+
+def convert_yesno_question(sentence, r):
+    doc, sent = ensure(sentence)
+    comps = [t.text for t in sent if t.dep_ in ("dobj","obj","attr","prep","pobj")]
+    predicate = " ".join([r["verb"].text] + comps)
+    return finalize(f"{predicate}, {r['subj'].text} {r['aux'].text}", q=True)
+
+# RULE 3: PASSIVE
+
+def detect_passive(sentence):
+    doc, sent = ensure(sentence)
+    subj = next((t for t in sent if t.dep_ == "nsubjpass"), None)
+    agent = next((t for t in sent if t.dep_ == "pobj" and t.head.text == "by"), None)
+    verb = root(sent)
+    if subj and agent and verb:
+        return {"subj": subj, "agent": agent, "verb": verb}
+    return None
+
+def convert_passive(sentence, r):
+    doc, sent = ensure(sentence)
+    subj = doc[r["subj"].left_edge.i:r["subj"].right_edge.i+1].text
+    agent = doc[r["agent"].left_edge.i:r["agent"].right_edge.i+1].text
+    aux = " ".join(t.text for t in sent if t.dep_ in ("aux","auxpass"))
+    return finalize(f"{r['verb'].text} by {agent}, {subj} {aux}")
+
+#  RULE 4: COPULA FRONTING
+
+def detect_copula(sentence):
+    doc, sent = ensure(sentence)
+    r = root(sent)
+    attr = next((t for t in sent if t.dep_ == "attr"), None)
+    subj = next((t for t in sent if t.dep_ == "nsubj"), None)
+    if r and r.lemma_ == "be" and attr and subj:
+        return {"attr": attr, "subj": subj}
+    return None
+
+def convert_copula(sentence, r):
+    doc, _ = ensure(sentence)
+    attr = doc[r["attr"].left_edge.i:r["attr"].right_edge.i+1].text
+    subj = doc[r["subj"].left_edge.i:r["subj"].right_edge.i+1].text
+    return finalize(f"{attr}, {subj} is")
+
+#RULE 5: OSV
+
+def detect_osv(sentence):
+    if sentence.endswith("?"):
+        return None
+    doc, sent = ensure(sentence)
+    subj = next((t for t in sent if t.dep_ == "nsubj"), None)
+    obj = next((t for t in sent if t.dep_ in ("dobj","obj")), None)
+    if subj and obj:
+        return {"subj": subj, "obj": obj}
+    return None
+
+def convert_osv(sentence, r):
+    doc, sent = ensure(sentence)
+    s, o = r["subj"], r["obj"]
+    subj = doc[s.left_edge.i:s.right_edge.i+1].text
+    obj = doc[o.left_edge.i:o.right_edge.i+1].text
+    rest = [t.text for t in sent if t.i < o.left_edge.i or t.i > o.right_edge.i
+                            if t.i < s.left_edge.i or t.i > s.right_edge.i]
+    return finalize(f"{obj}, {subj} {' '.join(rest)}")
+
+# RULE 6: TOPICALIZATION
+
+def detect_topical(sentence):
+    doc, sent = ensure(sentence)
+    obj = next((t for t in sent if t.dep_ in ("dobj","obj")), None)
+    if obj:
+        return {"obj": obj}
+    return None
+
+def convert_topical(sentence, r):
+    doc, sent = ensure(sentence)
+    o = r["obj"]
+    front = doc[o.left_edge.i:o.right_edge.i+1].text
+    rest = [t.text for t in sent if t.i < o.left_edge.i or t.i > o.right_edge.i]
+    return finalize(f"{front}, {' '.join(rest)}")
+
+# RULE 7: CLAUSE FRONTING
+
+def detect_clause(sentence):
+    doc, sent = ensure(sentence)
+    tok = next((t for t in sent if t.dep_ in ("advcl","relcl")), None)
+    if tok:
+        return {"clause": tok}
+    return None
+
+def convert_clause(sentence, r):
+    doc, sent = ensure(sentence)
+    c = r["clause"]
+    clause = doc[c.left_edge.i:c.right_edge.i+1].text
+    rest = [t.text for t in sent if t.i < c.left_edge.i or t.i > c.right_edge.i]
+    return finalize(f"{clause}, {' '.join(rest)}")
+
+# RULE 8: PP FRONTING
+
+def detect_pp(sentence):
+    doc, sent = ensure(sentence)
+    pobj = next((t for t in sent if t.dep_ == "pobj"), None)
+    if pobj:
+        return {"pobj": pobj}
+    return None
+
+def convert_pp(sentence, r):
+    doc, sent = ensure(sentence)
+    p = r["pobj"]
+    phrase = doc[p.head.left_edge.i:p.right_edge.i+1].text
+    rest = [t.text for t in sent if t.i < p.head.left_edge.i or t.i > p.right_edge.i]
+    return finalize(f"{phrase}, {' '.join(rest)}")
+
+
+RULES = [
+    (detect_wh_question, convert_wh_question),
+    (detect_yesno_question, convert_yesno_question),
+    (detect_passive, convert_passive),
+    (detect_copula, convert_copula),
+    (detect_osv, convert_osv),
+    (detect_topical, convert_topical),
+    (detect_clause, convert_clause),
+    (detect_pp, convert_pp),
+]
+
+def transform(sentence):
+    for detect, convert in RULES:
+        r = detect(sentence)
+        if r:
+            return convert(sentence, r)
+    return finalize(sentence)
+
+# TESTS
+
+if __name__ == "__main__":
+    tests = [
+        "What did you see?",
+        "Where are we going?",
+        "Will you come to the party?",
+        "The book was read by the student.",
+        "The cat chased the mouse.",
+        "Paris is beautiful.",
+        "She gave the keys to John.",
+        "When he arrived, the party started."
+    ]
+
+    for t in tests:
+        print("IN :", t)
+        print("OUT:", transform(t))
+        print()
